@@ -1,0 +1,10 @@
+{
+  "id": "42",
+  "maker": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "beneficiary": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "units": "1000",
+  "minimum": "101",
+  "cap": "110",
+  "fromTime": "1700000000",
+  "untilTime": "1700000060"
+}

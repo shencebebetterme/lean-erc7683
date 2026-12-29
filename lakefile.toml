@@ -1,0 +1,13 @@
+name = "lean-intents"
+version = "0.1.0"
+defaultTargets = ["Intents", "intents"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Intents"
+
+[[lean_exe]]
+name = "intents"
+root = "Main"

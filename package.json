@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Optional offline fixture comparison after installing viem",
+  "devDependencies": {
+    "viem": "2.58.15"
+  },
+  "scripts": {
+    "test": "node tests/viem.cjs"
+  }
+}
