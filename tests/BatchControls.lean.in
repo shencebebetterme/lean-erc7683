@@ -1,0 +1,58 @@
+/- Appended by test_batch.py to fresh trusted certificates in separate namespaces. -/
+open Intents.Batch
+namespace BatchControls
+set_option maxRecDepth 64000
+set_option maxHeartbeats 16000000
+
+def first := interleaved.BatchReplay.sample
+def fault := reused.BatchReplay.sample
+def cross := swapped.BatchReplay.sample
+def cached := stale.BatchReplay.sample
+
+theorem different : first ≠ alternate.BatchReplay.sample := by
+  intro h
+  exact absurd (congrArg (fun t => t.orders.length) h) (by decide +kernel)
+
+-- A new edit, independent of the faulty relay. Order 7 cites the receipt
+-- for order 42 in its own pool. No quantity or address changes.
+def changed := { first with rows := first.rows.modify 2 fun r =>
+  { r with action := match r.action with
+      | .pay _ n => .pay first.rows[0].site n
+      | other => other } }
+
+theorem stillLocal : individually changed = true ∧ pools changed = pools first ∧
+    changed.rows.map Row.transfer = first.rows.map Row.transfer := by decide +kernel
+
+theorem witnessFails : judge changed ≠ .accepted := by decide +kernel
+
+theorem resultFails : ¬Settlement changed := by
+  intro h
+  exact absurd h.once (by decide +kernel)
+
+theorem reusedReceipt :
+    individually fault = true ∧ pools fault = pools first ∧
+    fault.rows.map Row.transfer = first.rows.map Row.transfer ∧
+    (fault.rows.filterMap Row.claim).count ⟨10, 6, 1⟩ = 2 := by decide +kernel
+
+-- A correct receipt multiset and unique claims can still hide a wrong join.
+theorem intactMultiset :
+    individually cross = true ∧ pools cross = pools first ∧ counts cross = counts first ∧
+    (cross.rows.filterMap Row.claim).Nodup ∧
+    (cross.rows.filterMap Row.claim).Perm (cross.rows.filterMap Row.issued) := by decide +kernel
+
+theorem wrongDomain : ¬Settlement cross := by
+  intro h
+  have cause := h.authorized (cross.rows.take 4) cross.rows[4] (cross.rows.drop 5)
+    (by decide +kernel) ⟨10, 8, 1⟩ rfl
+  obtain ⟨_, _, _, e, he, site, key, _⟩ := cause
+  have wrong : ¬∃ x ∈ cross.rows.take 4,
+      x.site = (⟨10, 8, 1⟩ : Site) ∧ x.key = cross.rows[4].key := by decide +kernel
+  exact wrong ⟨e, he, site, key⟩
+
+theorem staleReading : ¬Settlement cached := by
+  intro h
+  have obs := h.measured (cached.rows.take 4) cached.rows[4] (cached.rows.drop 5)
+    (by decide +kernel) 110 rfl
+  exact absurd obs (by decide +kernel)
+
+end BatchControls

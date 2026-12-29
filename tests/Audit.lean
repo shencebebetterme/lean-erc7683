@@ -42,3 +42,14 @@ run_cmd do
               throwError "unexpected axiom {dep} in {decl.name}"
   if count == 0 then throwError "no imported theorems"
   logInfo m!"Audited {count} theorems including generated declarations"
+
+#print axioms Intents.Batch.key_permutations
+#print axioms Intents.Batch.claims_once
+#print axioms Intents.Batch.receipt_permutation
+#print axioms Intents.Batch.paid_delivery
+#print axioms Intents.Batch.prefix_accounting
+#print axioms Intents.Batch.pooled_conservation
+#print axioms Intents.Batch.observed_reserve
+#print axioms Intents.Batch.closed_pool
+#print axioms Intents.Batch.sound
+#print axioms Intents.Batch.complete

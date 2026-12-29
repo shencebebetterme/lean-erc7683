@@ -9,7 +9,8 @@
     "viem": "2.58.15"
   },
   "scripts": {
-    "test": "node tests/viem.cjs && node tests/evm.mjs",
+    "test": "node tests/viem.cjs && node tests/evm.mjs && node scripts/capture_batch.mjs --check",
+    "test:batch": "node scripts/capture_batch.mjs --check",
     "test:evm": "node tests/evm.mjs"
   }
 }

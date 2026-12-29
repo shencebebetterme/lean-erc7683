@@ -1,6 +1,6 @@
 name = "lean-erc7683"
 version = "0.1.0"
-defaultTargets = ["Intents", "intents"]
+defaultTargets = ["Intents", "intents", "intentsBatch"]
 
 [leanOptions]
 warningAsError = true
@@ -11,3 +11,7 @@ name = "Intents"
 [[lean_exe]]
 name = "intents"
 root = "Main"
+
+[[lean_exe]]
+name = "intentsBatch"
+root = "BatchMain"

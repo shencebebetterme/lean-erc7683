@@ -4,7 +4,7 @@
 
 用 Lean 4 检查一种 ERC-7683 解析器配置下的订单。离线重放解析器交互、交付、付款和退款记录，核对指定收款人及每个事件后的托管账目。
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683)
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683) · [多订单交错结算](#多订单交错结算) · [重复引用同一次交付](examples/batch/reused.json)
 
 ## 本地运行
 
@@ -77,7 +77,7 @@ python3 scripts/verify_intent.py examples/filled.json "$out/Report.lean"
 | [Check.lean](Intents/Check.lean) | `check_iff`、`checked_accounting` 与 `checked_payment` 把性质连接到 CLI 检查的类型化记录。`delivery_settles` 从允许的调用与成功转账构造通过检查的记录。 |
 | [Evidence.lean](Intents/Evidence.lean) | `checked_prefixes` 逐前缀证明源链资金守恒、目标链交付量和至多一次的计数约束。`checked_recipient` 把实际付款收款方关联到之前选定的收款人和交付调用实参。 |
 
-两种代币分别计量，守恒定理只针对源链托管资产。每条记录都表示一笔订单的唯一终局历史。定理不提供跨文件的全局防重放能力。状态机存在完成路径，也无法保证真实链一定打包交易或兑现款项。
+两种代币分别计量，守恒定理只针对源链托管资产。上表中的单笔定理针对一笔订单的终局历史。跨订单核验需要提供一份完整的[交错结算记录](#多订单交错结算)。独立核验的文件可以彼此重叠。状态机存在完成路径，也无法保证真实链一定打包交易或兑现款项。
 
 ## 信任边界
 
@@ -99,9 +99,77 @@ python3 scripts/verify_intent.py examples/filled.json "$out/Report.lean"
 - [viem 对照](tests/viem.cjs) 独立在内存里重建 6 份样例，并比较 35 组请求和响应，包括 uint256 边界。
 - [EVM 测试](tests/evm.mjs)使用 solc 0.8.35 编译 [Profile.sol](tests/Profile.sol)，把运行时代码装入两个本地 EthereumJS EVM，链 ID 分别为 1 和 10。测试覆盖 7 条成交或退款历史、53 次回滚以及 10 条拒绝历史。它通过 resolver 返回值、代币日志、余额和授权额度查询逐字节复现三份正例 JSON，再核验证书。测试程序提供时钟、初始资金和跨链见证。公开的初始化接口与简化代币仅供测试，未证明字节码正确性或跨链桥安全性。
 
-完成 `lake build` 后可使用 Node.js 24 和 npm 运行两组差分。首次安装锁定的 JavaScript 依赖可能需要联网。
+完成 `lake build` 后可使用 Node.js 24 和 npm 运行差分测试，其中包含下文的多订单复采。首次安装锁定的 JavaScript 依赖可能需要联网。
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 ```
+
+## 多订单交错结算
+
+本地链 1 和链 137 的托管池各有一笔 42 号订单。求解器为两笔订单指定同一收款人，在链 10 各交付 1,000 个单位，再从各自的源链收取 101 个单位。交付分别发生在第 6 次和第 8 次调用。中继如果只按订单号索引，就会让**两笔付款都引用第 6 次调用的交付记录**。每个源链合约都只见过这份凭据一次。逐笔检查三笔订单仍会全部通过，所有代币转账也与正确记录相同。
+
+| 本地 EVM 记录 | 核验结果 | 关键差异 |
+| --- | --- | --- |
+| [交错结算](examples/batch/interleaved.json) · [证明](examples/proofs/interleaved.lean) | 通过 | 3 笔订单，8 行。链 1 托管池付款 165、退款 9，链 137 托管池付款 101、退款 39。 |
+| [另一组订单](examples/batch/alternate.json) | 通过 | 4 笔订单，11 行。两个池分别结清 207 和 101 个单位。 |
+| [重复引用](examples/batch/reused.json) · [拒绝证明](examples/proofs/reused.lean) | 第 5 行报 `foreignDelivery` | 中继按订单号取到第一份凭据。链 1 的第 4 行付款已用过它。 |
+| [互换凭据](examples/batch/swapped.json) | 第 4 行报 `foreignDelivery` | 两笔 42 号订单互相引用对方的交付。凭据既无缺失也无重复。 |
+| [过期余额](examples/batch/stale.json) | 第 4 行报 `poolBalance` | 链 1 的缓存仍显示上次读取的 110。逐单推算剩余托管额为 9。 |
+
+### 签发与复验证书
+
+完成 `lake build` 后，只需 Lean 和 Python 标准库即可执行以下命令。行号从零起算。
+
+```sh
+out="$(mktemp -d)"
+python3 -S scripts/check_batch.py examples/batch/interleaved.json --write "$out/Good.lean"
+python3 -S scripts/check_batch.py examples/batch/interleaved.json --verify "$out/Good.lean"
+python3 -S scripts/check_batch.py examples/batch/alternate.json
+
+status=0
+python3 -S scripts/check_batch.py examples/batch/reused.json --write "$out/Bad.lean" || status=$?
+test "$status" -eq 1
+status=0
+python3 -S scripts/check_batch.py examples/batch/reused.json --verify "$out/Bad.lean" || status=$?
+test "$status" -eq 1
+```
+
+[批量核验器](scripts/check_batch.py)的三种模式都输出一份 JSON，并用 `--trust=0` 让 Lean 检查当场生成的模块。退出 0 表示接受，1 表示记录格式正确但结算被拒，可签发和核验拒绝证明。退出 2 表示格式有误、输出文件已存在、工具失败或 `certificate mismatch`。复验先逐字节比对证书，再仅编译核验器重建的副本。内核外的 SHA-256 绑定原始 JSON 字节，末尾换行也计入。原有单笔核验命令和退出码保持不变。
+
+### 证明范围与可信输入
+
+[Batch.lean](Intents/Batch.lean) 中的 `sound` 和 `complete` 双向证明 `judge t = .accepted` 与 `Settlement t` 等价。正例证书把封闭见证传给 `sound`，反例证书给出具体拒绝原因并推出该份记录的 `¬Settlement sample`。内核还核验逐单结果、各类计数、逐池金额以及凭据或余额冲突的细节。
+
+- `key_permutations` 证明每组“源链、托管合约、订单号”恰有一次交付和一次付款。`paid_delivery` 把付款绑定到对应来源域里在先的交付调用、实际转账、指定收款人和报价区间。
+- `claims_once` 从逐单历史、交付引用与事件位置推导出跨池凭据唯一性。`receipt_permutation` 还保证每份已记录的交付凭据都被使用。
+- `pooled_conservation` 证明合并事件流的**任意前缀**上，每个池的剩余托管额、付款和退款之和等于初始托管额。`observed_reserve` 证明每次转出后读取的余额等于池内各订单仍需保留的金额之和。`closed_pool` 证明期初余额全部结清。不同池的代币各自计量。
+
+这条**有界 L5 路径**只覆盖成功履约并结清的批次。订单准入、单次履约托管及中继规则由本地协议选定。批次以已接纳的订单条款和收款人选择为起点，复用原有结算状态机，网关调用在原有四个参数之前加入源链和托管池两个 ABI 字。完整的 resolver 交互、中止及过期仍由原有单笔路径处理。
+
+[BatchMain.lean](BatchMain.lean) 解析 `interleaved-v1` 格式。每笔订单记录全部预存完成后的整池期初余额。每行含一条已解码的代币转账和一条协议事件。事件按 `(chainId, call, logIndex)` 定位。本地测试程序从 1 开始计入每条链上的写调用，包含初始化调用。收据内第 0 条日志为代币转账，第 1 条为协议事件。同一链上的调用序号严格递增。检查器核对无符号十进制字符串、小写地址、交付选择器和参数字。每份记录最多 64 KiB，每个集合最多 16 项，解析深度预算为 12。
+
+顶层字段为 `format`、`orders` 和 `rows`。每笔订单包含 `source`（链 ID 与托管合约）、`order`、`recipient` 和 `opening`。每行共有 `event`、`source`、`orderId`、`site`、`emitter`、`transfer` 六个字段。交付行另有 `call`，付款行另有 `claim` 和 `remaining`，退款行另有 `remaining`。[第一份实测样例](examples/batch/interleaved.json)包括全部三种行。
+
+核对交付引用和余额前，检查器先拒绝空账本、重复订单键、无效预存、未登记或来源不符的记录、链内乱序及不完整或非法的逐单历史。`individual` 字段仅表示将各池转账映射回原单笔配置的常量后，逐单检查是否通过。
+
+假设终局窗口完整，调用编号、日志配对、接单、时间、余额和授权记录真实，代币按面值精确转账。信任解析、viem 解码和采集来源。调用编号只在本次本地执行中有效，独立文件可能复用编号。签名、跨链认证、字节码正确性、链重组、外部并发支出以及跨窗口持久防重放均在证明范围之外。
+
+### 复现本地实测
+
+[采集脚本](scripts/capture_batch.mjs)编译[测试合约](tests/Interleaved.sol)，每批运行三个 EthereumJS EVM，五批合计解码 43 对代币与协议日志。错误中继在付款调用之前选错凭据，缓存错误则取用了先前读到的余额。实验使用合成账户，在本地注入故障，无需真实钱包或外部链。
+
+实测使用 Node.js 24.15.0、npm 11.12.1 和[依赖锁](package-lock.json)。直接依赖为 solc 0.8.35、viem 2.58.15，以及 EthereumJS common、evm 和 util 10.2.0。采集目录可不存在或为空。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+out="$(mktemp -d)"
+node scripts/capture_batch.mjs "$out/fresh"
+for path in examples/batch/*.json; do
+  cmp "$path" "$out/fresh/$(basename "$path")"
+done
+npm run test:batch
+```
+
+[离线测试](tests/test_batch.py)将 16 笔订单投影回单笔 resolver 配置，逐笔检查全部通过。独立顺序模型对照了保持各自链内顺序的 560 种交错，20 种合法。64 种凭据分配中仅 1 种通过。测试还拒绝了 146 种语义改动、24 条格式错误输入和全部 20 种文件与证明错配。[类型化对照](tests/BatchControls.lean.in)保持代币转账不变，同时否定原接受见证与结算结论。

@@ -63,19 +63,19 @@ def parse (s : String) : Except String Json := do
 
 end
 
-private def keys (j : Json) (names : List String) : Except String Unit := do
+def keys (j : Json) (names : List String) : Except String Unit := do
   let obj ← j.getObj?
   unless obj.size == names.length && names.all obj.contains do
     throw ("expected exactly " ++ String.intercalate ", " names)
 
-private def uint (j : Json) (name : String) : Except String Nat := do
+def uint (j : Json) (name : String) : Except String Nat := do
   let s ← j.getObjValAs? String name
   unless s.length ≤ 78 do throw s!"oversized {name}"
   let some n := s.toNat? | throw s!"expected decimal {name}"
   unless toString n = s ∧ Word n do throw s!"invalid uint256 {name}"
   return n
 
-private def hexNat (digits : String) : Except String Nat := do
+def hexNat (digits : String) : Except String Nat := do
   let mut n := 0
   for c in digits.toList do
     if '0' ≤ c ∧ c ≤ '9' then n := n * 16 + (c.toNat - '0'.toNat)
@@ -83,7 +83,7 @@ private def hexNat (digits : String) : Except String Nat := do
     else throw "expected lowercase hex"
   return n
 
-private def address (j : Json) (name : String) : Except String Nat := do
+def address (j : Json) (name : String) : Except String Nat := do
   let s ← j.getObjValAs? String name
   unless s.startsWith "0x" && s.length == 42 do throw s!"invalid address {name}"
   hexNat (s.drop 2).toString
@@ -94,7 +94,7 @@ def order (j : Json) : Except String Order := do
           ← uint j "units", ← uint j "minimum", ← uint j "cap",
           ← uint j "fromTime", ← uint j "untilTime"⟩
 
-private def transfer (j : Json) : Except String Transfer := do
+def transfer (j : Json) : Except String Transfer := do
   keys j ["chainId", "token", "from", "to", "amount"]
   return ⟨← uint j "chainId", ← address j "token", ← address j "from",
           ← address j "to", ← uint j "amount"⟩
