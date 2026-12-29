@@ -20,6 +20,11 @@ import Lean
 #print axioms Intents.checked_accounting
 #print axioms Intents.checked_payment
 #print axioms Intents.delivery_settles
+#print axioms Intents.checkWith_iff
+#print axioms Intents.ABI.abort_policy
+#print axioms Intents.delivery_units
+#print axioms Intents.checked_prefixes
+#print axioms Intents.checked_recipient
 
 -- Include auxiliary theorems and generated declarations.
 open Lean in

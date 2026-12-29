@@ -44,7 +44,22 @@ The reference is the [ERC-7683 draft](https://eips.ethereum.org/EIPS/eip-7683) a
 | `ERC20` payment on step 0 | Successful delivery incurs a debt to variable 0. The quote is a lower bound. The escrow supplies an additional upper bound. The 60-second estimate is advisory. |
 | Settlement and refunds | The profile permits one payment and refunds the exact surplus. An abort or a finalized absence of delivery strictly after expiry allows a full refund. A debt cannot expire. |
 
-The draft leaves escrow, order admission, settlement and refund mechanisms to protocols. This is a fixed profile for synthetic records. It does not deploy a resolver or implement arbitrary step graphs, auctions, partial fills, other variable roles or alternative formulas.
+The draft leaves escrow, order admission, settlement and refund mechanisms to protocols. This profile uses a local Solidity resolver and synthetic accounts. It excludes arbitrary step graphs, auctions, partial fills, other variable roles and alternative formulas.
+
+## Check a certificate offline
+
+After `lake build`, use Python's standard library and Lean to verify an existing report or create a new file.
+
+```sh
+python3 scripts/verify_intent.py examples/filled.json examples/proofs/filled.lean
+out="$(mktemp -d)"
+python3 scripts/verify_intent.py --write examples/filled.json "$out/Report.lean"
+python3 scripts/verify_intent.py examples/filled.json "$out/Report.lean"
+```
+
+The [verifier](scripts/verify_intent.py) checks the original JSON with the bounded parser and rebuilds a proof from its literal ABI words, assumption acknowledgements and events. It compares the supplied certificate byte for byte and sends only a freshly constructed file to Lean. A SHA-256 digest binds the original record outside Lean. Even one extra newline invalidates an old certificate. Exit 0 means the report agrees and passed the kernel, 1 indicates a rejected history or `certificate mismatch`, and 2 indicates a malformed record, existing output path or tool failure.
+
+The [fulfilled](examples/proofs/filled.lean), [aborted](examples/proofs/aborted.lean) and [expired](examples/proofs/expired.lean) certificates check the resolver selector, payload, full 3,840-byte response, reviewed assumptions, actual delivery calldata when present and the normalized transfers. The CLI renders a common ABI layout as lowercase hex. The kernel compares its byte lengths and big-endian values and checks field widths. The certificate also checks the CLI result and prefix balances against independent sums of the transfer records. The [negative tests](tests/test_certificates.py) alter the request, return tuple offset, gateway selector, payment recipient and remaining escrow separately.
 
 ## What Lean proves
 
@@ -54,6 +69,7 @@ The draft leaves escrow, order admission, settlement and refund mechanisms to pr
 | [Settlement.lean](Intents/Settlement.lean) | `history_iff` proves equivalence between the executable transitions and an explicit grammar of legal histories. `conservation` proves locked + paid + returned = funded on all prefixes. `at_most_once` bounds fills, payments and refunds separately. |
 | [Settlement.lean](Intents/Settlement.lean) | `payment_requires_fill`, `refund_requires_cause` and `disposition` identify valid causes and both possible final outcomes. `quote_payable` constructs a completion whenever a valid order is due. |
 | [Check.lean](Intents/Check.lean) | `check_iff`, `checked_accounting` and `checked_payment` lift the results to the typed record checked by the CLI. `delivery_settles` builds an accepted record from an allowed call and successful transfer. |
+| [Evidence.lean](Intents/Evidence.lean) | `checked_prefixes` proves origin conservation, destination units delivered and at-most-once effects after every prefix. `checked_recipient` ties the actual transfer recipient to the prior choice and the delivery argument. |
 
 The two tokens have separate units. Conservation applies to the origin escrow only. The theorems quantify over one finalized order history. They give no global replay protection across separate records. A possible completion in the state machine is not a guarantee of real-world inclusion or payment.
 
@@ -65,7 +81,7 @@ A solver must vet the resolver and validate each assumption. The record's `check
 - `DestinationFinalityV1` binds the destination chain, gateway, token and order id. Observations of caller, balances, allowance, time, transfer, revert and finalized absence of fulfillment are genuine. An authorized abort is terminal and has no transfer.
 - Both chains and ordinary exact-transfer tokens are assumed live. Contract code, gas, asset behavior, proof transport, signatures, reorgs and solver profitability are outside the model.
 
-[ABI.lean](Intents/ABI.lean) re-encodes the canonical request and return bytes for direct equality. [Json.lean](Intents/Json.lean) parses the RPC envelope, transaction data and normalized observations. The proofs begin at the typed record. The byte codec and JSON adapter are tested separately.
+[ABI.lean](Intents/ABI.lean) re-encodes the request and return bytes for direct equality. [Json.lean](Intents/Json.lean) checks the RPC envelope, transaction data and normalized observations. The proofs begin at the typed record. JSON parsing, hex conversion, the certificate exporter and observation provenance are trusted. A self-consistent history does not authenticate a live transaction.
 
 ## Wire format and independent checks
 
@@ -74,7 +90,10 @@ The payload is ABI encoding of `(uint256 id, address maker, address beneficiary,
 [ERC-7930](https://eips.ethereum.org/EIPS/eip-7930) addresses carry EIP-155 chain ids 1 and 10. Synthetic accounts repeat hex digits 1 through 5 for escrow, payment token, gateway, delivery token and resolver, respectively. [order.json](examples/order.json) and [filled.json](examples/filled.json) show all fields. Use canonical decimal strings for unsigned quantities and lowercase `0x` hex for addresses and bytes. RPC id 1 is numeric. The adapter rejects duplicate and unexpected keys and limits each record to 64 KiB, 16 entries per collection and a depth budget of 12.
 
 - [The default suite](scripts/check.sh) builds all targets, checks [Lean examples](tests/Examples.lean), audits theorem dependencies, replays compiled declarations with `leanchecker` and runs the [Python black-box tests](tests/test_cli.py). They enumerate all 4,681 sequences up to length four over eight concrete events, compare 234 payment/refund pairs against arithmetic, mutate every ABI word and test malformed inputs.
-- [The optional viem comparison](tests/viem.cjs) independently regenerates six fixtures in memory and compares 35 request/response pairs, including uint256 boundaries. It uses the locked JavaScript dependencies. After `lake build`, run the commands below with Node.js 22+ and npm. Installation may require network access.
+- [The viem comparison](tests/viem.cjs) independently regenerates six fixtures in memory and compares 35 request/response pairs, including uint256 boundaries.
+- [The EVM test](tests/evm.mjs) compiles [Profile.sol](tests/Profile.sol) with solc 0.8.35 and installs its runtime bytecode in two local EthereumJS EVMs with chain IDs 1 and 10. It compares 7 histories, 53 reverted calls and 10 rejected histories. Resolver returns, token logs, balance reads and allowance checks reproduce the three positive JSON records byte for byte before certificate verification. The harness supplies the clock, funding and cross-chain attestations. Public setup hooks and the minimal exact-transfer token are for testing only. The proofs do not cover bytecode correctness or bridge security.
+
+After `lake build`, use Node.js 24 and npm for both comparisons. Installation may require network access.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund

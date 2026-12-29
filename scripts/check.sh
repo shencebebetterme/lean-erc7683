@@ -7,3 +7,4 @@ lake env lean -DwarningAsError=true tests/Examples.lean
 lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker Intents Main
 python3 -B tests/test_cli.py
+python3 -B tests/test_certificates.py

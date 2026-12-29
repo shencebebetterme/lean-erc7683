@@ -1,10 +1,15 @@
 {
   "private": true,
-  "description": "Optional offline fixture comparison after installing viem",
+  "description": "Local viem and two-chain Solidity comparisons for ERC-7683 records",
   "devDependencies": {
+    "@ethereumjs/common": "10.2.0",
+    "@ethereumjs/evm": "10.2.0",
+    "@ethereumjs/util": "10.2.0",
+    "solc": "0.8.35",
     "viem": "2.58.15"
   },
   "scripts": {
-    "test": "node tests/viem.cjs"
+    "test": "node tests/viem.cjs && node tests/evm.mjs",
+    "test:evm": "node tests/evm.mjs"
   }
 }
