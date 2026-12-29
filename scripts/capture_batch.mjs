@@ -9,8 +9,10 @@ import {createAddressFromString, createZeroAddress} from "@ethereumjs/util";
 import {decodeEventLog, decodeFunctionResult, encodeFunctionData, hexToBytes, bytesToHex} from "viem";
 import solc from "solc";
 
-const output = process.argv[2], check = output === "--check";
-assert(process.argv.length === 3, "usage: node scripts/capture_batch.mjs NEW_DIRECTORY | --check");
+const poolsOnly = process.argv[2] === "--pools";
+const output = process.argv[poolsOnly ? 3 : 2], check = output === "--check";
+assert(process.argv.length === (poolsOnly ? 4 : 3),
+  "usage: node scripts/capture_batch.mjs [--pools] NEW_DIRECTORY | --check");
 if (!check) {
   mkdirSync(output, {recursive:true});
   assert.deepEqual(readdirSync(output), [], "capture directory must be empty");
@@ -106,9 +108,21 @@ const alternate = [
   terms(137,37,330,8,11,9)
 ];
 
+// Pool A releases 64 to B, either as a payment or a surplus refund.
+// The cross-chain control keeps the same recipient bytes on chain 1.
+function poolPlan(mode) {
+  const second = account("e");
+  const refund = mode === "refund-credit";
+  const a = terms(1,7,850,60,refund ? 128 : 64,64,refund ? recipient : second);
+  const b = terms(mode === "other-chain" ? 137 : 1,42,1000,101,101,101);
+  b.source.escrow = second;
+  if (refund) a.order.maker = second;
+  return [a,b];
+}
+
 async function record(mode) {
   const alt = mode === "alternate";
-  const plan = alt ? alternate : standard;
+  const plan = poolsOnly ? poolPlan(mode) : alt ? alternate : standard;
   const origin = new Map();
   const target = await chain(10, {[gateway]:"BatchGateway", [out]:"Token"});
   const sourceFor = x => origin.get(x.source.chainId);
@@ -116,9 +130,17 @@ async function record(mode) {
   const totalUnits = plan.reduce((n, x) => n + BigInt(x.order.units), 0n);
   await target(out, "mint", [solver,totalUnits]);
   await target(out, "approve", [gateway,totalUnits]);
+  for (const chainId of new Set(plan.map(x => x.source.chainId))) {
+    const deployment = {[pay]:"Token"};
+    for (const {source} of plan) {
+      if (source.chainId === chainId) deployment[source.escrow] = "BatchPool";
+    }
+    origin.set(chainId, await chain(Number(chainId), deployment));
+  }
+  const beforeFunding = await balance(sourceFor(plan[1]),pay,plan[1].source.escrow);
+  assert.equal(beforeFunding, 0n);
   for (const x of plan) {
     const {chainId, escrow} = x.source;
-    if (!origin.has(chainId)) origin.set(chainId, await chain(Number(chainId), {[escrow]:"BatchPool", [pay]:"Token"}));
     const source = sourceFor(x);
     await source(pay,"mint",[escrow,x.order.cap]);
     await source(escrow,"open",[x.order]);
@@ -126,8 +148,8 @@ async function record(mode) {
   }
   const orders = [];
   for (const x of plan) {
-    const opening = await balance(sourceFor(x),pay,pool);
-    assert.equal(opening, (await sourceFor(x)(pool,"reserved")).result);
+    const opening = await balance(sourceFor(x),pay,x.source.escrow);
+    assert.equal(opening, (await sourceFor(x)(x.source.escrow,"reserved")).result);
     orders.push({source:x.source, order:x.order, recipient:x.recipient, opening:String(opening)});
   }
 
@@ -141,7 +163,7 @@ async function record(mode) {
     const x = plan[i], o = x.order;
     const before = await balance(target,out,solver);
     const allowance = (await target(out,"allowance",[solver,gateway])).result;
-    const args = [x.source.chainId,pool,o.id,o.beneficiary,o.units,x.recipient];
+    const args = [x.source.chainId,x.source.escrow,o.id,o.beneficiary,o.units,x.recipient];
     const tx = await target(gateway,"deliver",args);
     const row = observe(tx,"fill");
     row.call = {chainId:tx.chainId, to:tx.to, from:solver, data:tx.data, timestamp:String(tx.timestamp),
@@ -157,27 +179,43 @@ async function record(mode) {
   const snapshots = new Map();
   async function release(i, event) {
     const x = plan[i], originCall = sourceFor(x);
-    const before = await balance(originCall,pay,pool);
+    const {chainId, escrow} = x.source;
+    const before = await balance(originCall,pay,escrow);
     const args = [x.order.id];
     if (event === "pay") {
       const peer = mode === "swapped" && i < 2 ? plan[1-i] : x;
       const ref = relay.get(relayKey(peer));
       args.push(x.recipient, x.payout, ref.chainId, ref.call, ref.logIndex);
     }
-    const tx = await originCall(pool,event,args);
+    const tx = await originCall(escrow,event,args);
     const row = observe(tx,event);
-    const after = await balance(originCall,pay,pool);
-    assert.equal(after, (await originCall(pool,"reserved")).result);
+    const after = await balance(originCall,pay,escrow);
+    const incoming = rows.filter(r => r.transfer.chainId === chainId && r.transfer.to === escrow)
+      .reduce((sum,r) => sum + BigInt(r.transfer.amount), 0n);
+    assert.equal(after, (await originCall(escrow,"reserved")).result + incoming);
     assert.equal(before - after, BigInt(row.transfer.amount));
     assert.deepEqual(row.source, x.source);
     assert.equal(row.transfer.to, event === "pay" ? x.recipient : x.order.maker);
-    const cache = snapshots.get(x.source.chainId);
-    row.remaining = String(mode === "stale" && i === 0 && event === "pay" ? cache : after);
-    snapshots.set(x.source.chainId, after);
+    const key = chainId + "/" + escrow;
+    row.remaining = String(after);
+    if (mode === "stale" && i === 0 && event === "pay") row.remaining = String(snapshots.get(key));
+    if (mode === "stale-credit" && i === 1) {
+      assert.equal(after, 64n);
+      row.remaining = String(beforeFunding);
+    }
+    snapshots.set(key, after);
     rows.push(row);
   }
   const settle = i => release(i,"pay"), refund = i => release(i,"refund");
-  if (alt) {
+  if (poolsOnly) {
+    await deliver(0); await deliver(1);
+    if (mode === "late-credit" || mode === "refund-credit") {
+      await settle(1); await settle(0);
+      if (mode === "refund-credit") await refund(0);
+    } else {
+      await settle(0); await settle(1);
+    }
+  } else if (alt) {
     await deliver(1); await deliver(2); await deliver(0); await settle(1); await settle(0);
     await deliver(3); await settle(3); await refund(0); await settle(2); await refund(3); await refund(2);
   } else {
@@ -187,18 +225,23 @@ async function record(mode) {
   assert.equal(await balance(target,out,solver), 0n);
   assert.equal(await balance(target,out,beneficiary), totalUnits);
   for (const [chainId, source] of origin) {
-    assert.equal(await balance(source,pay,pool), 0n);
     const expected = new Map();
     for (const x of plan.filter(e => e.source.chainId === chainId)) {
+      assert.equal((await source(x.source.escrow,"reserved")).result, 0n);
+      if (!expected.has(x.source.escrow)) expected.set(x.source.escrow, 0n);
       expected.set(x.recipient, (expected.get(x.recipient) ?? 0n) + x.payout);
-      expected.set(maker, (expected.get(maker) ?? 0n) + BigInt(x.order.cap) - x.payout);
+      const who = x.order.maker;
+      expected.set(who, (expected.get(who) ?? 0n) + BigInt(x.order.cap) - x.payout);
     }
     for (const [who, n] of expected) assert.equal(await balance(source,pay,who), n);
   }
   return {format:"interleaved-v1", orders, rows};
 }
 
-const cases = [
+const cases = poolsOnly ? [
+  ["stale-credit","poolCredit"],["actual-credit","poolCredit"],["late-credit","poolCredit"],
+  ["refund-credit","poolCredit"],["other-chain","accepted"]
+] : [
   ["interleaved","accepted"],["alternate","accepted"],["reused","foreignDelivery"],
   ["swapped","foreignDelivery"],["stale","poolBalance"]
 ];
@@ -207,7 +250,7 @@ for (const [mode, reason] of cases) {
   const note = observations[mode] = await record(mode);
   const file = mode + ".json", bytes = JSON.stringify(note, null, 2) + "\n";
   if (check) {
-    assert.equal(readFileSync(join("examples/batch",file),"utf8"), bytes);
+    assert.equal(readFileSync(join("examples",poolsOnly ? "pools" : "batch",file),"utf8"), bytes);
     const answer = spawnSync(".lake/build/bin/intentsBatch", [], {input:JSON.stringify(note), encoding:"utf8"});
     assert.equal(answer.status, reason === "accepted" ? 0 : 1, answer.stdout);
     const report = JSON.parse(answer.stdout);
@@ -217,16 +260,26 @@ for (const [mode, reason] of cases) {
     writeFileSync(join(output,file), bytes, {flag:"wx"});
   }
 }
-// Independent comparisons of recordings. Exactly the acknowledgements or
-// cache readings differ. Every actual token movement remains identical.
-const {interleaved, reused, swapped, stale} = observations;
-assert.deepEqual(reused.rows[5].claim, interleaved.rows[4].claim);
-assert.deepEqual(swapped.rows[4].claim, interleaved.rows[5].claim);
-assert.deepEqual(swapped.rows[5].claim, interleaved.rows[4].claim);
-assert.equal(stale.rows[4].remaining, interleaved.rows[2].remaining);
-for (const note of [reused, swapped, stale]) {
-  assert.deepEqual(note.orders, interleaved.orders);
-  assert.deepEqual(note.rows.map(x => x.transfer), interleaved.rows.map(x => x.transfer));
+// Compare the stale reading to the real one and hold the transfer fixed
+// when moving B's registration to a different chain.
+if (poolsOnly) {
+  const stale = structuredClone(observations["stale-credit"]);
+  assert.equal(stale.rows[3].remaining, "0");
+  stale.rows[3].remaining = "64";
+  assert.deepEqual(stale, observations["actual-credit"]);
+  assert.equal(observations["late-credit"].rows[2].remaining, "0");
+  assert.deepEqual(observations["other-chain"].rows[2].transfer, stale.rows[2].transfer);
+} else {
+  // The relay and stale-cache faults preserve all actual token movements.
+  const {interleaved, reused, swapped, stale} = observations;
+  assert.deepEqual(reused.rows[5].claim, interleaved.rows[4].claim);
+  assert.deepEqual(swapped.rows[4].claim, interleaved.rows[5].claim);
+  assert.deepEqual(swapped.rows[5].claim, interleaved.rows[4].claim);
+  assert.equal(stale.rows[4].remaining, interleaved.rows[2].remaining);
+  for (const note of [reused, swapped, stale]) {
+    assert.deepEqual(note.orders, interleaved.orders);
+    assert.deepEqual(note.rows.map(x => x.transfer), interleaved.rows.map(x => x.transfer));
+  }
 }
 console.log("solc " + solc.version() + " + viem, five batches on local EVMs 1 / 137 / 10, " +
   Object.values(observations).reduce((n,t) => n + t.rows.length, 0) + " pairs of Transfer and protocol logs");

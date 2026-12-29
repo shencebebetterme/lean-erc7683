@@ -118,6 +118,18 @@ Two local source pools on chains 1 and 137 both admit order 42. The solver selec
 | [Swapped](examples/batch/swapped.json) | `foreignDelivery`, row 4 | Both 42s cite the other domain's delivery. The set of receipts is complete and unique. |
 | [Stale](examples/batch/stale.json) | `poolBalance`, row 4 | A cache reports the earlier 110 units for pool 1. The order phases imply 9. |
 
+### A payment reaches a pool that has already closed
+
+Pool B starts with 101, pays 101 and correctly records a zero balance. Pool A then pays 64 to B. Both orders have closed, every balance read was accurate, and **B now holds 64**. The local protocol isolates registered pools after prefunding. It rejects payment and refund transfers into any pool registered on that chain for the entire batch. An identical address on a different chain is a separate account.
+
+| Local EVM capture | Batch verdict | What the transfer ledger shows |
+| --- | --- | --- |
+| [Late payment](examples/pools/late-credit.json) · [refusal](examples/proofs/late-credit.lean) | `poolCredit`, row 3 | B receives 64 after its final balance read. |
+| [Stale balance](examples/pools/stale-credit.json) | `poolCredit`, row 2 | A pays first. A cached zero hides B's final 64. |
+| [Accurate balance](examples/pools/actual-credit.json) | `poolCredit`, row 2 | B reports 64. The same incoming payment violates isolation. |
+| [Refund](examples/pools/refund-credit.json) | `poolCredit`, row 4 | A refunds 64 to B as the order maker. |
+| [Other chain](examples/pools/other-chain.json) · [proof](examples/proofs/other-chain.lean) | Accept | A pays the same address on chain 1. B is registered on chain 137 only. |
+
 ### Verify or issue a batch proof
 
 Run after `lake build`. These commands need only Lean and Python's standard library. Row indices start at zero.
@@ -134,6 +146,10 @@ test "$status" -eq 1
 status=0
 python3 -S scripts/check_batch.py examples/batch/reused.json --verify "$out/Bad.lean" || status=$?
 test "$status" -eq 1
+python3 -S scripts/check_batch.py examples/pools/other-chain.json --verify examples/proofs/other-chain.lean
+status=0
+python3 -S scripts/check_batch.py examples/pools/late-credit.json --verify examples/proofs/late-credit.lean || status=$?
+test "$status" -eq 1
 ```
 
 The [batch CLI](scripts/check_batch.py) prints one JSON report and checks a freshly generated Lean module with `--trust=0` in all three modes. Exit 0 means acceptance. Exit 1 means a well-formed refusal and can produce a checked refusal certificate. Exit 2 covers malformed input, an existing output, a tool error or `certificate mismatch`. Verification compares the complete supplied file before compiling only the regenerated copy. SHA-256 binds the exact JSON bytes outside Lean, including any final newline. The original single-order CLI retains its existing syntax and exit codes.
@@ -145,6 +161,7 @@ The [batch CLI](scripts/check_batch.py) prints one JSON report and checks a fres
 - `key_permutations` proves exactly one fill and one payment per admitted key `(source chain, escrow, order ID)`. `paid_delivery` links each payout to an earlier call in the right domain, its actual transfer, the chosen recipient and the quoted interval.
 - `claims_once` derives uniqueness across pools from the order histories, receipt links and event positions. `receipt_permutation` also proves that every recorded delivery is consumed.
 - `pooled_conservation` proves that, at **every prefix** of the merged stream, each pool's locked balances plus paid and refunded units equal its initial caps. `observed_reserve` identifies the measured post-transfer balance with the remaining order liabilities. `closed_pool` accounts for the entire opening balance. Each pool uses its own source-token units.
+- `pool_isolation` rules out credits to any registered pool. `token_balance` independently sums transfers by chain, token and address. At every prefix, opening balance plus credits equals outstanding liabilities plus debits. `token_closed` proves zero credits and debits equal to the opening balance over the full recording.
 
 This is a **bounded L5 path for completed successful fills**. Admission, single-fill escrow and relay rules are choices of the local protocol. The batch starts from admitted order terms and recipient selections. It reuses the existing settlement state machine and adds a six-word gateway call with source chain and pool before the four delivery arguments. Use the original profile for the full resolver exchange, aborts and expiry.
 
@@ -154,22 +171,23 @@ The top-level fields are `format`, `orders` and `rows`. An entry contains `sourc
 
 Before comparing claims and balances the checker rejects an empty book, duplicate keys, invalid funding, rows outside the book or their physical domain, calls out of order and incomplete or invalid order histories. The `individual` field reports just the per-order test after mapping each source transfer back to the single-order constants.
 
-The proof assumes a complete finalized window, authentic call ordinals and log pairing, genuine admission, timing, balances and allowances, and exact-transfer tokens. It trusts parsing, viem decoding and capture provenance. The ordinals are local to each run. Independent files can reuse them. Signatures, bridge authentication, EVM bytecode correctness, chain reorganization, concurrent external spending and durable protection across windows remain outside this theorem.
+Pool isolation is a checked policy of this fixture. It applies to recorded transfers after opening. ERC-7683 leaves this policy to the protocol. The proof assumes a complete finalized window, authentic call ordinals and log pairing, genuine admission, timing, balances and allowances, and exact-transfer tokens. Interpreting the ledger as on-chain balances requires all balance changes to appear in the supplied transfers. It trusts parsing, viem decoding and capture provenance. The ordinals are local to each run. Independent files can reuse them. Signatures, bridge authentication, EVM bytecode correctness, chain reorganization, external deposits or withdrawals and durable protection across windows remain outside this theorem.
 
 ### Reproduce the observations
 
-The [capture script](scripts/capture_batch.mjs) compiles [test-only contracts](tests/Interleaved.sol) and runs three EthereumJS EVMs per batch. It decodes 43 pairs of token and protocol logs across five batches. The bad relay decisions occur before the payment calls. The stale case selects a prior balance read. These are controlled local faults with synthetic accounts, without live wallets or networks.
+The [capture script](scripts/capture_batch.mjs) compiles [test-only contracts](tests/Interleaved.sol) and runs an EthereumJS EVM per chain. Five relay batches supply 43 pairs of token and protocol logs. Five isolation batches supply another 21 pairs. The bad relay decisions occur before the payment calls. Both stale cases select a prior balance read. These are controlled local faults with synthetic accounts, without live wallets or networks.
 
 Use Node.js 24.15.0 and npm 11.12.1 with the [lockfile](package-lock.json). Direct dependencies are solc 0.8.35, viem 2.58.15 and EthereumJS common, evm and util 10.2.0. The capture directory must be absent or empty.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 out="$(mktemp -d)"
-node scripts/capture_batch.mjs "$out/fresh"
-for path in examples/batch/*.json; do
-  cmp "$path" "$out/fresh/$(basename "$path")"
+node scripts/capture_batch.mjs "$out/batch"
+node scripts/capture_batch.mjs --pools "$out/pools"
+for path in examples/batch/*.json examples/pools/*.json; do
+  cmp "$path" "$out/${path#examples/}"
 done
 npm run test:batch
 ```
 
-The [offline tests](tests/test_batch.py) normalize the 16 order histories back to the single-order resolver profile. All pass individually. An independent ordering oracle accepts 20 of 560 interleavings preserving per-chain order. Exactly one of 64 receipt assignments passes. The suite also rejects 146 semantic edits, 24 malformed lines and all 20 wrong file/proof pairings. [Typed controls](tests/BatchControls.lean.in) keep token movements fixed while refuting the original acceptance witness and its semantic conclusion.
+The [offline tests](tests/test_batch.py) normalize the 16 relay-case order histories back to the single-order resolver profile. All pass individually. An independent ordering oracle accepts 20 of 560 interleavings preserving per-chain order. Exactly one of 64 receipt assignments passes. The suite also rejects 146 semantic edits, 24 malformed lines and all 20 wrong file/proof pairings within each five-case group. [Receipt controls](tests/BatchControls.lean.in) hold token movements fixed. [Pool controls](tests/PoolControls.lean.in) refute settlement after the last balance read and verify the cross-chain case.

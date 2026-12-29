@@ -118,6 +118,18 @@ npm test
 | [互换凭据](examples/batch/swapped.json) | 第 4 行报 `foreignDelivery` | 两笔 42 号订单互相引用对方的交付。凭据既无缺失也无重复。 |
 | [过期余额](examples/batch/stale.json) | 第 4 行报 `poolBalance` | 链 1 的缓存仍显示上次读取的 110。逐单推算剩余托管额为 9。 |
 
+### 托管池结清后又收到款项
+
+B 池期初有 101，付出 101 后读到的余额确实为零。随后 A 池向 B 池支付 64。两笔订单都已结清，每次余额读取都准确，**B 池却还持有 64**。本地协议在预存完成后实行登记池隔离。整个批次中，付款与退款均不得转入同链的任何登记池。另一条链上的同地址属于独立账户。
+
+| 本地 EVM 记录 | 核验结果 | 代币转账账本 |
+| --- | --- | --- |
+| [结清后入款](examples/pools/late-credit.json) · [拒绝证明](examples/proofs/late-credit.lean) | 第 3 行报 `poolCredit` | B 池最后一次读取余额后又收到 64。 |
+| [过期读数](examples/pools/stale-credit.json) | 第 2 行报 `poolCredit` | A 池先付款。缓存中的零掩盖了 B 池最终持有的 64。 |
+| [真实读数](examples/pools/actual-credit.json) | 第 2 行报 `poolCredit` | B 池如实报告 64，转入该池的付款仍违反隔离规则。 |
+| [退款入池](examples/pools/refund-credit.json) | 第 4 行报 `poolCredit` | B 池是订单发起人，收到 A 池退回的 64。 |
+| [跨链同地址](examples/pools/other-chain.json) · [证明](examples/proofs/other-chain.lean) | 通过 | A 池向链 1 的同一地址付款。B 池只在链 137 登记。 |
+
 ### 签发与复验证书
 
 完成 `lake build` 后，只需 Lean 和 Python 标准库即可执行以下命令。行号从零起算。
@@ -134,6 +146,10 @@ test "$status" -eq 1
 status=0
 python3 -S scripts/check_batch.py examples/batch/reused.json --verify "$out/Bad.lean" || status=$?
 test "$status" -eq 1
+python3 -S scripts/check_batch.py examples/pools/other-chain.json --verify examples/proofs/other-chain.lean
+status=0
+python3 -S scripts/check_batch.py examples/pools/late-credit.json --verify examples/proofs/late-credit.lean || status=$?
+test "$status" -eq 1
 ```
 
 [批量核验器](scripts/check_batch.py)的三种模式都输出一份 JSON，并用 `--trust=0` 让 Lean 检查当场生成的模块。退出 0 表示接受，1 表示记录格式正确但结算被拒，可签发和核验拒绝证明。退出 2 表示格式有误、输出文件已存在、工具失败或 `certificate mismatch`。复验先逐字节比对证书，再仅编译核验器重建的副本。内核外的 SHA-256 绑定原始 JSON 字节，末尾换行也计入。原有单笔核验命令和退出码保持不变。
@@ -145,6 +161,7 @@ test "$status" -eq 1
 - `key_permutations` 证明每组“源链、托管合约、订单号”恰有一次交付和一次付款。`paid_delivery` 把付款绑定到对应来源域里在先的交付调用、实际转账、指定收款人和报价区间。
 - `claims_once` 从逐单历史、交付引用与事件位置推导出跨池凭据唯一性。`receipt_permutation` 还保证每份已记录的交付凭据都被使用。
 - `pooled_conservation` 证明合并事件流的**任意前缀**上，每个池的剩余托管额、付款和退款之和等于初始托管额。`observed_reserve` 证明每次转出后读取的余额等于池内各订单仍需保留的金额之和。`closed_pool` 证明期初余额全部结清。不同池的代币各自计量。
+- `pool_isolation` 证明批次中的转账不会记入任何登记池。`token_balance` 按链、代币和地址独立汇总转账，证明每个前缀上，期初余额加转入额等于未结订单金额加转出额。`token_closed` 证明整个批次中各池转入为零、转出恰好等于期初余额。
 
 这条**有界 L5 路径**只覆盖成功履约并结清的批次。订单准入、单次履约托管及中继规则由本地协议选定。批次以已接纳的订单条款和收款人选择为起点，复用原有结算状态机，网关调用在原有四个参数之前加入源链和托管池两个 ABI 字。完整的 resolver 交互、中止及过期仍由原有单笔路径处理。
 
@@ -154,22 +171,23 @@ test "$status" -eq 1
 
 核对交付引用和余额前，检查器先拒绝空账本、重复订单键、无效预存、未登记或来源不符的记录、链内乱序及不完整或非法的逐单历史。`individual` 字段仅表示将各池转账映射回原单笔配置的常量后，逐单检查是否通过。
 
-假设终局窗口完整，调用编号、日志配对、接单、时间、余额和授权记录真实，代币按面值精确转账。信任解析、viem 解码和采集来源。调用编号只在本次本地执行中有效，独立文件可能复用编号。签名、跨链认证、字节码正确性、链重组、外部并发支出以及跨窗口持久防重放均在证明范围之外。
+登记池隔离是本地协议选择并由检查器核验的规则，适用于期初预存之后的记录。ERC-7683 把这一选择交给协议。假设终局窗口完整，调用编号、日志配对、接单、时间、余额和授权记录真实，代币按面值精确转账。将账本结果解释为链上余额，需要所有余额变化都反映在所提供的转账里。信任解析、viem 解码和采集来源。调用编号只在本次本地执行中有效，独立文件可能复用编号。签名、跨链认证、字节码正确性、链重组、外部存取款以及跨窗口持久防重放均在证明范围之外。
 
 ### 复现本地实测
 
-[采集脚本](scripts/capture_batch.mjs)编译[测试合约](tests/Interleaved.sol)，每批运行三个 EthereumJS EVM，五批合计解码 43 对代币与协议日志。错误中继在付款调用之前选错凭据，缓存错误则取用了先前读到的余额。实验使用合成账户，在本地注入故障，无需真实钱包或外部链。
+[采集脚本](scripts/capture_batch.mjs)编译[测试合约](tests/Interleaved.sol)，每条链运行一个 EthereumJS EVM。五批中继记录合计解码 43 对代币与协议日志，五批隔离记录另有 21 对。错误中继在付款调用之前选错凭据，两组缓存错误都取用了先前读到的余额。实验使用合成账户，在本地注入故障，无需真实钱包或外部链。
 
 实测使用 Node.js 24.15.0、npm 11.12.1 和[依赖锁](package-lock.json)。直接依赖为 solc 0.8.35、viem 2.58.15，以及 EthereumJS common、evm 和 util 10.2.0。采集目录可不存在或为空。
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 out="$(mktemp -d)"
-node scripts/capture_batch.mjs "$out/fresh"
-for path in examples/batch/*.json; do
-  cmp "$path" "$out/fresh/$(basename "$path")"
+node scripts/capture_batch.mjs "$out/batch"
+node scripts/capture_batch.mjs --pools "$out/pools"
+for path in examples/batch/*.json examples/pools/*.json; do
+  cmp "$path" "$out/${path#examples/}"
 done
 npm run test:batch
 ```
 
-[离线测试](tests/test_batch.py)将 16 笔订单投影回单笔 resolver 配置，逐笔检查全部通过。独立顺序模型对照了保持各自链内顺序的 560 种交错，20 种合法。64 种凭据分配中仅 1 种通过。测试还拒绝了 146 种语义改动、24 条格式错误输入和全部 20 种文件与证明错配。[类型化对照](tests/BatchControls.lean.in)保持代币转账不变，同时否定原接受见证与结算结论。
+[离线测试](tests/test_batch.py)将中继案例的 16 笔订单投影回单笔 resolver 配置，逐笔检查全部通过。独立顺序模型对照了保持各自链内顺序的 560 种交错，20 种合法。64 种凭据分配中仅 1 种通过。测试还拒绝了 146 种语义改动、24 条格式错误输入，以及两组案例中各自的全部 20 种文件与证明错配。[凭据对照](tests/BatchControls.lean.in)保持代币转账不变。[隔离对照](tests/PoolControls.lean.in)证明最后一次读取余额后入款会破坏结算性质，并核验跨链正例。

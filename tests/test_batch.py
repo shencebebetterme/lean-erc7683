@@ -88,6 +88,74 @@ def cli(file, code, *options, env=None):
 
 
 class BatchTests(unittest.TestCase):
+    def check_controls(self, root, sources, template):
+        # Compile only fresh trusted certificates with the local typed controls.
+        chunks = ["import Intents.Batch"]
+        for label, source in sources.items():
+            name = label.replace("-", "_")
+            body = source.decode().split("import Intents.Batch\n", 1)[1]
+            chunks.append(f"namespace {name}\n{body}\nend {name}")
+        chunks.append((ROOT / "tests" / template).read_text())
+        controls = root / "Controls.lean"
+        controls.write_text("\n\n".join(chunks))
+        lean = subprocess.run(["lake", "env", "lean", "--trust=0", "-s64000", "-DwarningAsError=true",
+                               f"--root={root}", "-o", root / "Controls.olean", controls],
+                              cwd=ROOT, text=True, capture_output=True, timeout=120)
+        self.assertEqual(lean.returncode, 0, lean.stdout + lean.stderr)
+        paths = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"],
+                                        cwd=ROOT, text=True).strip()
+        subprocess.run(["lake", "env", "env", "LEAN_PATH=" + str(root) + os.pathsep + paths,
+                        "leanchecker", "Controls"], cwd=ROOT, check=True, timeout=120)
+
+    def test_pool_credits_and_cross_chain_control(self):
+        cases = {"stale-credit": 2, "actual-credit": 2, "late-credit": 3,
+                 "refund-credit": 4, "other-chain": None}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources, files = {}, {}
+            for name, index in cases.items():
+                files[name] = ROOT / "examples/pools" / (name + ".json")
+                trace = json.loads(files[name].read_bytes())
+                target = root / (name + ".lean")
+                code = int(index is not None)
+                report = cli(files[name], code, "--write", target)
+                self.assertEqual(report, cli(files[name], code, "--verify", target))
+                sources[name] = target.read_bytes()
+                if name in ("late-credit", "other-chain"):
+                    self.assertEqual(sources[name], (ROOT / "examples/proofs" / target.name).read_bytes())
+                self.assertTrue(report["individual"])
+                self.assertEqual(report["reason"], "poolCredit" if code else "accepted")
+                self.assertEqual(report["eventIndex"], index)
+                if code:
+                    self.assertEqual(report["conflict"], dict(
+                        source=dict(chainId="1", escrow=ESCROW, orderId="7"),
+                        chainId="1", escrow="0x" + "e"*40, amount="64"))
+                    self.assertIn(b"theorem conflict : Intents.Batch.creditAt", sources[name])
+                # Independently account for every physical source-token transfer,
+                # including receipts after a pool's last outbound transfer.
+                balances = {(m["source"]["chainId"], m["source"]["escrow"]): int(m["opening"])
+                            for m in trace["orders"]}
+                discrepancies = []
+                for i, row in enumerate(trace["rows"]):
+                    transfer = row["transfer"]
+                    if transfer["token"] != "0x" + "2"*40:
+                        continue
+                    sender = (transfer["chainId"], transfer["from"])
+                    receiver = (transfer["chainId"], transfer["to"])
+                    amount = int(transfer["amount"])
+                    balances[sender] -= amount
+                    if receiver in balances:
+                        balances[receiver] += amount
+                    if balances[sender] != int(row["remaining"]):
+                        discrepancies.append((i, balances[sender], int(row["remaining"])))
+                self.assertEqual(discrepancies, [(3, 64, 0)] if name == "stale-credit" else [])
+                self.assertEqual(sorted(balances.values()), [0, 64] if code else [0, 0])
+            # The same verdict and conflict cannot authorize a proof swap.
+            for a, b in permutations(cases, 2):
+                err = cli(files[a], 2, "--verify", root / (b + ".lean"))
+                self.assertIn("certificate mismatch", err["error"])
+            self.check_controls(root, sources, "PoolControls.lean.in")
+
     def test_all_five_captures_and_sixteen_single_projections(self):
         docs = [load(n) for n in NAMES]
         summaries = run_lines(docs, 1)
@@ -282,23 +350,7 @@ class BatchTests(unittest.TestCase):
                 self.assertIn("error", cli(malformed, 2, "--write", candidate))
                 self.assertFalse(candidate.exists())
 
-            # Independently compile the trusted generated data plus typed controls.
-            # Only freshly issued sources from the checker above enter this module.
-            chunks = ["import Intents.Batch"]
-            for name in NAMES:
-                body = sources[name].decode().split("import Intents.Batch\n", 1)[1]
-                chunks.append(f"namespace {name}\n{body}\nend {name}")
-            chunks.append((ROOT / "tests/BatchControls.lean.in").read_text())
-            controls = root / "Controls.lean"
-            controls.write_text("\n\n".join(chunks))
-            lean = subprocess.run(["lake", "env", "lean", "--trust=0", "-s64000", "-DwarningAsError=true",
-                                   f"--root={root}", "-o", root / "Controls.olean", controls],
-                                  cwd=ROOT, text=True, capture_output=True, timeout=120)
-            self.assertEqual(lean.returncode, 0, lean.stdout + lean.stderr)
-            paths = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"],
-                                            cwd=ROOT, text=True).strip()
-            subprocess.run(["lake", "env", "env", "LEAN_PATH=" + str(root) + os.pathsep + paths,
-                            "leanchecker", "Controls"], cwd=ROOT, check=True, timeout=120)
+            self.check_controls(root, sources, "BatchControls.lean.in")
 
     def test_maximum_uint256_payout(self):
         m = deepcopy(BASE["orders"][0])

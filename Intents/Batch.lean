@@ -162,6 +162,11 @@ instance (ms : List Entry) (seen : List Row) (r : Row) : Decidable (backed ms se
   unfold backed
   cases r.post <;> infer_instance
 
+/-- During settlement every admitted pool is disbursement-only. A payment
+    or refund to a different pool on the same chain would change that pool's
+    balance, even after its own last observation. Addresses are chain-local. -/
+def Row.receiver (r : Row) : Domain := ⟨r.transfer.chain, r.transfer.recipient⟩
+
 inductive Verdict where
   | accepted
   | emptyBook
@@ -171,6 +176,7 @@ inductive Verdict where
   | outOfOrder
   | badHistory
   | foreignDelivery (index : Nat)
+  | poolCredit (index : Nat)
   | poolBalance (index : Nat)
   deriving Repr, DecidableEq
 
@@ -178,6 +184,7 @@ def scan (ms : List Entry) (seen : List Row) : List Row → Verdict
   | [] => .accepted
   | r :: rs =>
     if ¬linked seen r then .foreignDelivery seen.length
+    else if r.receiver ∈ ms.map Entry.source then .poolCredit seen.length
     else if ¬backed ms seen r then .poolBalance seen.length
     else scan ms (seen ++ [r]) rs
 
@@ -192,15 +199,20 @@ def judge (t : Trace) : Verdict :=
 
 private theorem scanned {ms : List Entry} {r : Row} {seen before after : List Row}
     (h : scan ms seen (before ++ r :: after) = .accepted) :
-    linked (seen ++ before) r ∧ backed ms (seen ++ before) r := by
+    linked (seen ++ before) r ∧ r.receiver ∉ ms.map Entry.source ∧
+      backed ms (seen ++ before) r := by
   induction before generalizing seen with
   | nil =>
-    simp [scan] at h
+    simp [scan, -List.mem_map] at h
     split at h <;> try contradiction
     split at h <;> try contradiction
-    simpa using And.intro (by assumption : linked seen r) (by assumption : backed ms seen r)
+    split at h <;> try contradiction
+    simpa using And.intro (by assumption : linked seen r)
+      (And.intro (by assumption : r.receiver ∉ ms.map Entry.source)
+        (by assumption : backed ms seen r))
   | cons x xs ih =>
-    simp [scan] at h
+    simp [scan, -List.mem_map] at h
+    split at h <;> try contradiction
     split at h <;> try contradiction
     split at h <;> try contradiction
     simpa using ih h
@@ -212,7 +224,8 @@ private structure Facts (t : Trace) : Prop where
   bound : ∀ r ∈ t.rows, r.key ∈ t.orders.map Entry.key ∧ r.stamped
   ordered : t.rows.Pairwise earlier
   closed : ∀ m ∈ t.orders, m.order.Valid ∧ run m.order .funded (history m t.rows) = some .closed
-  step : ∀ xs r ys, t.rows = xs ++ r :: ys → linked xs r ∧ backed t.orders xs r
+  step : ∀ xs r ys, t.rows = xs ++ r :: ys →
+    linked xs r ∧ r.receiver ∉ t.orders.map Entry.source ∧ backed t.orders xs r
 
 private theorem facts {t : Trace} (h : judge t = .accepted) : Facts t := by
   unfold judge at h
@@ -402,7 +415,7 @@ theorem observed_reserve {t : Trace} (h : judge t = .accepted)
     (xs : List Row) (r : Row) (ys : List Row) (eq : t.rows = xs ++ r :: ys)
     (n : Nat) (obs : r.post = some n) :
     n = reserved r.key.source t (xs ++ [r]) := by
-  have read := ((facts h).step xs r ys eq).2
+  have read := ((facts h).step xs r ys eq).2.2
   rw [backed, obs] at read
   have balance := pooled_conservation h r.key.source (xs ++ [r]) ys (by simpa)
   dsimp at read
@@ -419,6 +432,86 @@ theorem closed_pool {t : Trace} (h : judge t = .accepted) (m : Entry) (hm : m �
   unfold prefunded at initial
   have balance := pooled_conservation h m.source t.rows [] (by simp)
   omega
+
+/-- No observed transfer credits a registered pool, including after its
+    last release. A matching address on another chain is a different account. -/
+theorem pool_isolation {t : Trace} (h : judge t = .accepted) (m : Entry) (hm : m ∈ t.orders)
+    (r : Row) (hr : r ∈ t.rows) :
+    r.transfer.chain = m.source.chain → r.transfer.recipient ≠ m.source.pool := by
+  obtain ⟨xs, ys, eq⟩ := List.mem_iff_append.mp hr
+  intro chain recipient
+  apply ((facts h).step xs r ys eq).2.1
+  exact List.mem_map.mpr ⟨m, hm, by simp [Row.receiver, chain, recipient]⟩
+
+/-- Independent payment-token ledger. It reads only the physical transfers,
+    with no order keys, event kinds, claims or reported remaining balances. -/
+def movement (d : Domain) (party : Transfer → Nat) (xs : List Row) : Nat :=
+  (xs.map fun r =>
+    let u := r.transfer
+    if u.token = paymentToken ∧ (⟨u.chain, party u⟩ : Domain) = d then u.amount else 0).sum
+
+private def rightToken : Event → Prop
+  | .fill _ u => u.token = deliveryToken
+  | .pay _ u | .refund _ u => u.token = paymentToken
+  | _ => True
+
+private theorem token_history {o es s} (hist : History o es s) :
+    ∀ e ∈ es, rightToken e := by
+  induction hist <;> simp_all [rightToken, spend, release]
+  case refunded ih =>
+    intro e he
+    rcases he with old | rfl
+    · exact ih e old
+    · rfl
+
+private theorem movements {t : Trace} (h : judge t = .accepted) (m : Entry) (hm : m ∈ t.orders)
+    (xs : List Row) (sub : xs ⊆ t.rows) :
+    movement m.source Transfer.recipient xs = 0 ∧
+    movement m.source Transfer.sender xs =
+      outgoing m.source Event.paid xs + outgoing m.source Event.returned xs := by
+  induction xs with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons r rs ih =>
+    have hr : r ∈ t.rows := sub (by simp)
+    obtain ⟨noneIn, allOut⟩ := ih (fun _ hs => sub (List.mem_cons_of_mem r hs))
+    have outside : r.receiver ≠ m.source := fun he =>
+      pool_isolation h m hm r hr (congrArg Domain.chain he) (congrArg Domain.pool he)
+    obtain ⟨key, stamp⟩ := (facts h).bound r hr
+    obtain ⟨k, hk, eq⟩ := List.mem_map.mp key
+    have token : rightToken r.event := by
+      apply token_history (history_iff.mp ((facts h).closed k hk).2)
+      exact List.mem_cons_of_mem _ (List.mem_map.mpr
+        ⟨r, List.mem_filter.mpr ⟨hr, by simp [eq]⟩, rfl⟩)
+    unfold Row.receiver at outside
+    simp only [movement, outgoing, List.map_cons, List.sum_cons] at noneIn allOut ⊢
+    refine ⟨by simp [outside, noneIn], ?_⟩
+    rw [allOut]
+    cases kind : r.action <;>
+      simp only [Row.stamped, Row.event, kind, rightToken, localize] at stamp token
+    · simp [Row.event, kind, token, deliveryToken, paymentToken, Event.paid, Event.returned]
+    all_goals
+      obtain ⟨_, _, _, chain, source, _, sender⟩ := stamp
+      simp [Row.event, kind, token, chain, source, sender, localize, Event.paid,
+        Event.returned, Nat.add_assoc, Nat.add_left_comm]
+
+/-- All prefix liabilities match the opening balance plus recorded credits
+    less debits. The additive equation also rules out natural-number underflow. -/
+theorem token_balance {t : Trace} (h : judge t = .accepted) (m : Entry) (hm : m ∈ t.orders)
+    (xs ys : List Row) (eq : t.rows = xs ++ ys) :
+    movement m.source Transfer.recipient xs = 0 ∧
+    reserved m.source t xs + movement m.source Transfer.sender xs =
+      m.opening + movement m.source Transfer.recipient xs := by
+  obtain ⟨noIn, spent⟩ := movements h m hm xs (fun _ hr => eq ▸ List.mem_append_left _ hr)
+  have funding := (facts h).funded m hm
+  unfold prefunded at funding
+  have balance := pooled_conservation h m.source xs ys eq
+  exact ⟨noIn, by omega⟩
+
+theorem token_closed {t : Trace} (h : judge t = .accepted) (m : Entry) (hm : m ∈ t.orders) :
+    movement m.source Transfer.recipient t.rows = 0 ∧
+    movement m.source Transfer.sender t.rows = m.opening := by
+  obtain ⟨noIn, spent⟩ := movements h m hm t.rows (List.Subset.refl _)
+  exact ⟨noIn, spent.trans (closed_pool h m hm)⟩
 
 private theorem lengths (rows : List Row) :
     (rows.filterMap Row.claim).length = (rows.filterMap Row.paidKey).length ∧
@@ -541,6 +634,12 @@ structure Settlement (t : Trace) : Prop where
     reserved d t xs + outgoing d Event.paid xs + outgoing d Event.returned xs = funded d t.orders
   measured : ∀ xs r ys, t.rows = xs ++ r :: ys →
     ∀ n, r.post = some n → n = reserved r.key.source t (xs ++ [r])
+  isolated : ∀ m ∈ t.orders, ∀ r ∈ t.rows,
+    r.transfer.chain = m.source.chain → r.transfer.recipient ≠ m.source.pool
+  balances : ∀ m ∈ t.orders, ∀ xs ys, t.rows = xs ++ ys →
+    movement m.source Transfer.recipient xs = 0 ∧
+    reserved m.source t xs + movement m.source Transfer.sender xs =
+      m.opening + movement m.source Transfer.recipient xs
   closed : ∀ m ∈ t.orders,
     outgoing m.source Event.paid t.rows + outgoing m.source Event.returned t.rows = m.opening
 
@@ -549,7 +648,8 @@ theorem sound {t : Trace} (h : judge t = .accepted) : Settlement t := by
   exact ⟨f.nonempty, f.funded, f.bound, f.ordered, f.unique, sites f,
     fun m hm => ⟨(f.closed m hm).1, history_iff.mp (f.closed m hm).2⟩,
     (key_permutations h).1, (key_permutations h).2, claims_once h, receipt_permutation h,
-    paid_delivery h, pooled_conservation h, observed_reserve h, closed_pool h⟩
+    paid_delivery h, pooled_conservation h, observed_reserve h, pool_isolation h,
+    token_balance h, closed_pool h⟩
 
 private theorem valid_scan {t : Trace} (s : Settlement t) (xs ys : List Row)
     (eq : t.rows = xs ++ ys) : scan t.orders xs ys = .accepted := by
@@ -563,6 +663,12 @@ private theorem valid_scan {t : Trace} (s : Settlement t) (xs ys : List Row)
       | some c =>
         obtain ⟨_, _, _, e, he, site, key, _, _, _, action, _⟩ := s.authorized xs r rs eq c ref
         exact ⟨e, he, site, key, by simp [Row.isFill, action]⟩
+    have outside : r.receiver ∉ t.orders.map Entry.source := by
+      intro credit
+      obtain ⟨m, hm, matchDomain⟩ := List.mem_map.mp credit
+      apply s.isolated m hm r (by rw [eq]; simp)
+      · exact congrArg Domain.chain matchDomain.symm
+      · exact congrArg Domain.pool matchDomain.symm
     have balance : backed t.orders xs r := by
       unfold backed
       cases obs : r.post with
@@ -571,7 +677,7 @@ private theorem valid_scan {t : Trace} (s : Settlement t) (xs ys : List Row)
         rw [s.measured xs r rs eq n obs]
         exact s.conserved r.key.source (xs ++ [r]) rs (by simpa)
     have rest := ih (xs ++ [r]) (by simpa)
-    simp [scan, ok, balance, rest]
+    simp [scan, ok, outside, balance, rest]
 
 /-- Conversely, semantic authorization supplies the earlier receipt checked
     by the scan. Conservation and the measured reserve recover its balance test. -/
@@ -628,6 +734,17 @@ def receiptAt (t : Trace) (i : Nat) : Option ReceiptConflict := do
   let seen := t.rows.take i
   return ⟨p.key, ref, (seen.find? (fun e => e.issued == some ref)).map Row.key,
     seen.findIdx? (fun e => e.claim == some ref)⟩
+
+structure PoolCredit where
+  source : Key
+  receiver : Domain
+  amount : Nat
+  deriving Repr, DecidableEq
+
+def creditAt (t : Trace) (i : Nat) : Option PoolCredit := do
+  let r ← t.rows[i]?
+  guard (r.receiver ∈ t.orders.map Entry.source)
+  return ⟨r.key, r.receiver, r.transfer.amount⟩
 
 structure BalanceConflict where
   source : Domain

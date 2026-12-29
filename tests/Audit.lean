@@ -51,5 +51,8 @@ run_cmd do
 #print axioms Intents.Batch.pooled_conservation
 #print axioms Intents.Batch.observed_reserve
 #print axioms Intents.Batch.closed_pool
+#print axioms Intents.Batch.pool_isolation
+#print axioms Intents.Batch.token_balance
+#print axioms Intents.Batch.token_closed
 #print axioms Intents.Batch.sound
 #print axioms Intents.Batch.complete

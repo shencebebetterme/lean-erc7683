@@ -66,6 +66,12 @@ private def diagnose (t : Trace) : Batch.Verdict → Json
         ("earlierPayment", toJson c.earlierPayment),
         ("claim", Json.mkObj [("chainId", .str (toString c.claim.chain)),
           ("call", .str (toString c.claim.call)), ("logIndex", .str (toString c.claim.logIndex))])]
+  | .poolCredit i =>
+    match creditAt t i with
+    | none => .null
+    | some c => Json.mkObj [("source", keyJson c.source),
+        ("chainId", .str (toString c.receiver.chain)),
+        ("escrow", .str (ABI.address c.receiver.pool)), ("amount", .str (toString c.amount))]
   | .poolBalance i =>
     match balanceAt t i with
     | none => .null
@@ -83,6 +89,7 @@ private def reason : Batch.Verdict → String × Option Nat
   | .outOfOrder => ("outOfOrder", none)
   | .badHistory => ("badHistory", none)
   | .foreignDelivery i => ("foreignDelivery", some i)
+  | .poolCredit i => ("poolCredit", some i)
   | .poolBalance i => ("poolBalance", some i)
 
 private def amounts (p : PoolTotals) : Json :=
@@ -124,6 +131,9 @@ private def certificate (t : Trace) (v : Batch.Verdict) : String := Id.run do
     | .foreignDelivery i =>
       text := text ++ "theorem conflict : Intents.Batch.receiptAt sample " ++ toString i ++
         " =" ++ detailTerm (receiptAt t i) ++ " := by decide +kernel\n\n"
+    | .poolCredit i =>
+      text := text ++ "theorem conflict : Intents.Batch.creditAt sample " ++ toString i ++
+        " =" ++ detailTerm (creditAt t i) ++ " := by decide +kernel\n\n"
     | .poolBalance i =>
       text := text ++ "theorem conflict : Intents.Batch.balanceAt sample " ++ toString i ++
         " =" ++ detailTerm (balanceAt t i) ++ " := by decide +kernel\n\n"

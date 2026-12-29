@@ -1,0 +1,58 @@
+/- Appended to freshly issued certificates by test_batch.py. -/
+open Intents Intents.Batch
+namespace PoolControls
+set_option maxRecDepth 64000
+set_option maxHeartbeats 16000000
+
+def stale := stale_credit.BatchReplay.sample
+def actual := actual_credit.BatchReplay.sample
+def late := late_credit.BatchReplay.sample
+def refunded := refund_credit.BatchReplay.sample
+def remote := other_chain.BatchReplay.sample
+def receivingPool := late.orders[1].source
+
+-- One stale balance conceals a real inflow. Restoring the actual balance
+-- leaves the same offending payment, with the same token movements.
+theorem staleAndActual :
+    stale.rows.map Row.transfer = actual.rows.map Row.transfer ∧
+    stale.rows[3].post = some 0 ∧ actual.rows[3].post = some 64 ∧
+    movement receivingPool Transfer.recipient stale.rows = 64 ∧
+    judge stale = .poolCredit 2 ∧ judge actual = .poolCredit 2 := by decide +kernel
+
+-- All payout reads can be genuine. B paid its entire opening amount before
+-- receiving A's payment. The order phases are closed but B now holds 64.
+theorem afterLastRead :
+    late.rows[2].post = some 0 ∧ late.rows[3].post = some 0 ∧
+    movement receivingPool Transfer.sender (late.rows.take 3) = late.orders[1].opening ∧
+    movement receivingPool Transfer.recipient (late.rows.take 3) = 0 ∧
+    movement receivingPool Transfer.recipient late.rows = 64 ∧
+    reserved receivingPool late late.rows = 0 ∧
+    individually late = true := by decide +kernel
+
+theorem lateViolatesBalance : ¬Settlement late := by
+  intro ok
+  have balance := ok.balances late.orders[1] (List.getElem_mem _)
+    late.rows [] (by simp)
+  exact absurd balance.1 (by decide +kernel)
+
+theorem refundViolatesIsolation : ¬Settlement refunded := by
+  intro ok
+  have outside := ok.isolated refunded.orders[1] (List.getElem_mem _)
+    refunded.rows[4] (List.getElem_mem _) rfl
+  exact outside rfl
+
+-- Exactly the same outgoing transfer is legal when B is registered only
+-- on the other chain. The address on chain 1 belongs to a separate ledger.
+theorem otherChain :
+    remote.rows[2].transfer = stale.rows[2].transfer ∧
+    remote.orders[1].source.pool = receivingPool.pool ∧
+    remote.orders[1].source.chain ≠ receivingPool.chain ∧
+    movement remote.orders[1].source Transfer.recipient remote.rows = 0 ∧
+    judge remote = .accepted := by decide +kernel
+
+theorem otherChainClosed :
+    movement remote.orders[1].source Transfer.recipient remote.rows = 0 ∧
+    movement remote.orders[1].source Transfer.sender remote.rows = remote.orders[1].opening :=
+  token_closed other_chain.BatchReplay.checked remote.orders[1] (List.getElem_mem _)
+
+end PoolControls
