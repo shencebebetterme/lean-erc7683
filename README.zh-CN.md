@@ -1,6 +1,6 @@
-# Lean Intents
+# Lean ERC-7683 Intents · ERC-7683 跨链意图
 
-[English](README.md) · [通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio)
+[English](README.md) · [通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 这个 Lean 4 项目离线检查一种具体的 **ERC-7683 resolver 订单**。求解器在链 10 交付 1,000 个最小单位，链 1 上的订单托管了 110 个单位，承诺至少支付 101。求解器指定的收款地址可以与发起交付交易的地址不同。
 

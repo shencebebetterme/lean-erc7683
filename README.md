@@ -1,6 +1,6 @@
-# Lean Intents
+# Lean ERC-7683 Intents
 
-[简体中文](README.zh-CN.md) · [Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean) · [Lean portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[简体中文](README.zh-CN.md) · [Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 An offline Lean 4 checker for one **ERC-7683 resolver profile**. A solver delivers 1,000 units on chain 10. The order on chain 1 has 110 units in escrow and quotes a minimum payment of 101. The solver chooses a payment address that differs from its transaction sender.
 
