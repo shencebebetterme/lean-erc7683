@@ -1,10 +1,10 @@
 # Lean ERC-7683 Intents · ERC-7683 跨链意图
 
-[English](README.md) · [通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-这个 Lean 4 项目离线检查一种具体的 **ERC-7683 resolver 订单**。求解器在链 10 交付 1,000 个最小单位，链 1 上的订单托管了 110 个单位，承诺至少支付 101。求解器指定的收款地址可以与发起交付交易的地址不同。
+用 Lean 4 检查一种 ERC-7683 解析器配置下的订单。离线重放解析器交互、交付、付款和退款记录，核对指定收款人及每个事件后的托管账目。
 
-如果系统把 101 付给错误的地址，再将 9 退给下单人，账面依然守恒。检查器会拒绝这条记录，因为付款必须沿用交付前选定的收款地址。它还检查 resolver 的请求与返回值、调用参数、时间窗口、代币转移和退款依据。
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683)
 
 ## 本地运行
 
@@ -30,6 +30,12 @@ lake exe intents --resolve examples/order.json
 | [订单过期](examples/expired.json) | 截止后确认未履约，全额退款 |
 | [收款人被换](examples/wrong-recipient.json) | 金额守恒，付款步骤依然被拒 |
 | [重复退款](examples/double-refund.json) | 第一次退款已经关单，第二次被拒 |
+
+## 账目平衡但收款人错误
+
+求解器在链 10 交付 1,000 个最小单位，链 1 上的订单托管了 110 个单位，承诺至少支付 101。求解器指定的收款地址可以与发起交付交易的地址不同。
+
+如果系统把 101 付给错误的地址，再将 9 退给下单人，账面依然守恒。检查器会拒绝这条记录，因为付款必须沿用交付前选定的收款地址。它还检查 resolver 的请求与返回值、调用参数、时间窗口、代币转移和退款依据。
 
 ## 标准与协议各自规定什么
 

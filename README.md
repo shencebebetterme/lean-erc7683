@@ -1,10 +1,10 @@
 # Lean ERC-7683 Intents
 
-[简体中文](README.zh-CN.md) · [Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[简体中文](README.zh-CN.md) · [Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-An offline Lean 4 checker for one **ERC-7683 resolver profile**. A solver delivers 1,000 units on chain 10. The order on chain 1 has 110 units in escrow and quotes a minimum payment of 101. The solver chooses a payment address that differs from its transaction sender.
+Check orders under one ERC-7683 resolver profile in Lean 4. Replay the resolver exchange, delivery, payment and refund history offline. Lean verifies the selected recipient and checks escrow accounting after each event.
 
-Paying 101 to the wrong address and returning 9 to the maker still balances the books. The checker rejects that record because the payment must use the same recipient selected before delivery. It also checks the resolver exchange, call arguments, time window, token movements and refund history.
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683)
 
 ## Run locally
 
@@ -30,6 +30,12 @@ The last command generates a synthetic JSON-RPC `eth_call` and its ABI result, p
 | [expired](examples/expired.json) | Final no-fill observation after the deadline, full refund |
 | [wrong recipient](examples/wrong-recipient.json) | Rejected at payment despite balanced amounts |
 | [double refund](examples/double-refund.json) | Rejected after the first refund closed the order |
+
+## Balanced amounts, wrong recipient
+
+A solver delivers 1,000 units on chain 10. The order on chain 1 has 110 units in escrow and quotes a minimum payment of 101. The solver chooses a payment address that differs from its transaction sender.
+
+Paying 101 to the wrong address and returning 9 to the maker still balances the books. The checker rejects that record because the payment must use the same recipient selected before delivery. It also checks the resolver exchange, call arguments, time window, token movements and refund history.
 
 ## Standard and protocol choices
 
