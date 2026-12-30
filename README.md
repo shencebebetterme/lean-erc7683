@@ -1,12 +1,41 @@
 # Lean ERC-7683 Intents
 
-[简体中文](README.zh-CN.md) · [Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+Check that each payout in an ERC-7683 settlement batch has its own matching delivery under the modeled resolver.
+
+[简体中文](README.zh-CN.md) · [Interleaved settlement](#interleaved-settlement) · [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+
+> **Chain 1 and chain 137 each have an order numbered 42. Both payouts cite the same delivery receipt and still pass individual checks.**
+
+A relay that looks up receipts by order number alone can select the wrong delivery. Before releasing a batch, match each payout to an earlier delivery for the same source chain, escrow and order ID.
+
+## Same transfers, different verdicts
+
+With [Lean 4.35.0](lean-toolchain), Lake and Python 3.9+ installed, replay the local EVM captures offline from the repository root. The verifier uses the Python standard library. No wallet or blockchain node is needed.
+
+```sh
+lake build
+python3 -S scripts/check_batch.py examples/batch/interleaved.json \
+  --verify examples/proofs/interleaved.lean
+
+# Counterexample, expected exit 1
+python3 -S scripts/check_batch.py examples/batch/reused.json \
+  --verify examples/proofs/reused.lean
+```
+
+| Recording and proof | Order 42 on chain 1 cites | Order 42 on chain 137 cites | `distinctClaims` | Exit |
+| --- | --- | --- | ---: | ---: |
+| [Original](examples/batch/interleaved.json) · [proof](examples/proofs/interleaved.lean) | Call 6 | Call 8 | 3 | 0 |
+| [Reused](examples/batch/reused.json) · [refusal](examples/proofs/reused.lean) | Call 6 | Call 6 | 2 | 1 |
+
+Both batches contain three orders and report `individual` as `true`. Only `rows[5].claim` changes. The [batch checker](scripts/check_batch.py) reports `foreignDelivery` at zero-based row 5. Its `conflict.earlierPayment` points to row 4, which already cited call 6 on chain 10.
+
+The last command exits 1 after checking the refusal proof. Exit 2 signals an input, certificate or tool error. The refusal uses the [Lean settlement rules](Intents/Batch.lean) to prove that this batch violates `Settlement`. Applying the conclusion to the run assumes complete, truthful records. Call numbers are local to each run. Cross-chain authentication needs a separate check.
+
+## Run locally
 
 Check orders under one ERC-7683 resolver profile in Lean 4. Replay the resolver exchange, delivery, payment and refund history offline. Lean verifies the selected recipient and checks escrow accounting after each event.
 
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683) · [Interleaved settlement](#interleaved-settlement) · [Reused receipt](examples/batch/reused.json)
-
-## Run locally
+[Accepted record](examples/filled.json) · [Counterexample](examples/wrong-recipient.json) · [Settlement proofs](Intents/Settlement.lean)
 
 With Lean 4.35.0, Lake and Python 3.9+ installed, the default suite needs no network, wallet or keys.
 
@@ -108,7 +137,7 @@ npm test
 
 ## Interleaved settlement
 
-Two local source pools on chains 1 and 137 both admit order 42. The solver selects the same recipient for both. Each order delivers 1,000 units on chain 10 and pays 101 on its own origin. The correct delivery calls are 6 and 8. A relay that indexes only by order number gives **both payouts the receipt for call 6**. Each source contract sees that receipt for the first time. The three individual histories and every token transfer still agree with the good batch.
+Both orders numbered 42 name the same recipient, deliver 1,000 units each on chain 10 and pay 101 each on their respective source chains. Each source contract sees the receipt for call 6 only once in the faulty batch. Merging the streams reveals the reuse. Even a unique set of receipts can be wrong if the relay swaps the two deliveries.
 
 | Local EVM capture | Batch verdict | What changes |
 | --- | --- | --- |

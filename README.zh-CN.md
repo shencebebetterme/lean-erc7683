@@ -1,12 +1,41 @@
 # Lean ERC-7683 Intents · ERC-7683 跨链意图
 
-[English](README.md) · [通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+在给定的 ERC-7683 解析规则下，逐笔核对批量结算中的付款与交付，检查同一份交付凭据是否被重复使用。
+
+[English](README.md) · [多订单交错结算](#多订单交错结算) · [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+
+> **链 1 和链 137 各有一笔 42 号订单。两笔付款共用了一份交付凭据，逐单检查却都通过了。**
+
+中继按订单号查找交付记录时，可能把另一条链上的同号订单认作本单。批量放款前，用源链、托管合约和订单号一起定位订单，再核对凭据是否指向这笔订单先前的交付。
+
+## 同一批转账，两种结算结果
+
+安装 [Lean 4.35.0](lean-toolchain)、Lake 和 Python 3.9+ 后，在仓库根目录离线复验两份本地 EVM 记录。只需 Python 标准库，无需钱包或节点。
+
+```sh
+lake build
+python3 -S scripts/check_batch.py examples/batch/interleaved.json \
+  --verify examples/proofs/interleaved.lean
+
+# 反例，预期退出码 1
+python3 -S scripts/check_batch.py examples/batch/reused.json \
+  --verify examples/proofs/reused.lean
+```
+
+| 记录与证明 | 链 1 的 42 号订单引用 | 链 137 的 42 号订单引用 | `distinctClaims` | 退出码 |
+| --- | --- | --- | ---: | ---: |
+| [原始批次](examples/batch/interleaved.json) · [证明](examples/proofs/interleaved.lean) | 调用 6 | 调用 8 | 3 | 0 |
+| [重复引用](examples/batch/reused.json) · [拒绝证明](examples/proofs/reused.lean) | 调用 6 | 调用 6 | 2 | 1 |
+
+两批各有三笔订单，`individual` 均为 `true`。唯一的差异是 `rows[5].claim`。[批量核验器](scripts/check_batch.py)在从零起算的第 5 行报 `foreignDelivery`，并用 `conflict.earlierPayment` 指出第 4 行已经引用了链 10 的调用 6。
+
+最后一条命令退出 1，表示已核验拒绝证明。退出 2 表示输入、证书或工具有问题。拒绝证书依据 [Lean 结算规则](Intents/Batch.lean)证明该批次违反 `Settlement`。将结论用于实际执行时，须假设记录完整、可信。调用编号只在本地实验内有效，跨链认证另需核验。
+
+## 本地运行
 
 用 Lean 4 检查一种 ERC-7683 解析器配置下的订单。离线重放解析器交互、交付、付款和退款记录，核对指定收款人及每个事件后的托管账目。
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-erc7683) · [多订单交错结算](#多订单交错结算) · [重复引用同一次交付](examples/batch/reused.json)
-
-## 本地运行
+[通过的记录](examples/filled.json) · [失败反例](examples/wrong-recipient.json) · [结算证明](Intents/Settlement.lean)
 
 安装 Lean 4.35.0、Lake 和 Python 3.9+ 后，默认测试可离线运行，无需钱包或密钥。
 
@@ -108,7 +137,7 @@ npm test
 
 ## 多订单交错结算
 
-本地链 1 和链 137 的托管池各有一笔 42 号订单。求解器为两笔订单指定同一收款人，在链 10 各交付 1,000 个单位，再从各自的源链收取 101 个单位。交付分别发生在第 6 次和第 8 次调用。中继如果只按订单号索引，就会让**两笔付款都引用第 6 次调用的交付记录**。每个源链合约都只见过这份凭据一次。逐笔检查三笔订单仍会全部通过，所有代币转账也与正确记录相同。
+两笔 42 号订单指定了同一收款人，在链 10 各交付 1,000 个单位，再从各自的源链支付 101 个单位。在故障批次里，每个源链合约都只见过调用 6 的凭据一次。合并两条链的记录才能发现同一份凭据被重复引用。即使凭据没有重复，交换两笔订单的凭据也会出错。
 
 | 本地 EVM 记录 | 核验结果 | 关键差异 |
 | --- | --- | --- |
